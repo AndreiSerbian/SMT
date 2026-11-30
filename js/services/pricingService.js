@@ -2,7 +2,7 @@
  * pricingService — единственный источник правды по ценам на фронте.
  *
  * Правила (идентичны серверным в supabase/functions/order-processing):
- *  - надбавка за платную кастомизацию корпуса: +10%, применяется ОДИН раз к unit price;
+ *  - надбавка +10% ОДИН раз: корпус вне палитры категории или свой цвет, либо изменённая боковушка;
  *  - только accent (бант / ручки) → надбавки нет;
  *  - лестница скидок по сумме корзины: 20k→2%, 30k→3%, 40k→4%, 50k→5%;
  *  - округление: надбавка Math.round, скидка Math.floor, всё в целых рублях.
@@ -20,10 +20,10 @@ export const DISCOUNT_TIERS = [
 /** Изменены ли платные зоны корпуса (MAIN / SIDE). */
 export function isPaidBoxCustomization(customization) {
   if (!customization) return false;
-  return Boolean(
-    (customization.main && customization.main.changed) ||
-    (customization.side && customization.side.changed)
-  );
+  // schemaVersion 2: `paid` (корпус вне палитры категории / боковушка изменена).
+  // schemaVersion 1: `changed`.
+  const paid = (z) => Boolean(z && (z.paid !== undefined ? z.paid : z.changed));
+  return paid(customization.main) || paid(customization.side);
 }
 
 /** Надбавка в процентах для позиции корзины. */

@@ -5,6 +5,9 @@ import { createBagRenderer } from '../services/bagPhotoRenderer.js';
 import { createMagnetRenderer } from '../services/magnetPhotoRenderer.js';
 import { cartService } from '../services/cartService.js';
 import { surchargePctFor, unitPriceWithSurcharge } from '../services/pricingService.js';
+import { productsService } from '../services/productsService.js';
+import { categoryHexes, computeSurcharge, normalizeHex, uniqueColorForHex } from '../services/colorRules.js';
+import { openColorPicker, closeColorPicker } from './colorPicker.js';
 
 
 /**
@@ -81,6 +84,12 @@ const MockupPreviewModal = {
   async _openPhoto(product, model, view) {
     const palette = await mockupService.getPalette().catch(() => []);
     this._paletteCache = palette;
+    // Стандартная палитра категории = цвета активных товаров той же категории (category_id).
+    const allProducts = await productsService.getActiveProducts().catch(() => []);
+    const catHexes = categoryHexes(allProducts, product.category_id);
+    if (product.color_hex && normalizeHex(product.color_hex)) catHexes.add(normalizeHex(product.color_hex));
+    const categoryPalette = palette.filter(c => catHexes.has(normalizeHex(c.hex)));
+    const extendedPalette = palette.filter(c => !catHexes.has(normalizeHex(c.hex)));
 
     const baseHex = product.color_hex || (palette[0] && palette[0].hex) || '#FFFFFF';
     const baseId = String(baseHex).toLowerCase();
@@ -145,6 +154,7 @@ const MockupPreviewModal = {
               <input id="mpm-qty" class="mpm-qty-input" type="number" min="1" value="1">
             </div>
             <button type="button" class="mpm-add-to-cart" id="mpm-add-to-cart">Добавить в корзину</button>
+            <p class="mpm-disclaimer">Фактический оттенок материала может отличаться от изображения на экране.</p>
             <p class="mpm-disclaimer">Это предварительный предпросмотр. Реальный результат зависит от материалов и подтверждается менеджером при оформлении.</p>
           </div>
         </div>
@@ -162,7 +172,7 @@ const MockupPreviewModal = {
       : createPhotoRenderer(view);
 
     const buildCustomization = () => this._buildCustomization({
-      product, mockupType, zones, baseline, state, baseId
+      product, mockupType, zones, baseline, state, baseId, catHexes
     });
 
     const updatePrice = () => {
@@ -195,28 +205,65 @@ const MockupPreviewModal = {
       updatePrice();
     };
 
+    const customColor = (hex) => {
+      const h = normalizeHex(hex);
+      // Однозначное совпадение с каталогом = тот же стандартный цвет, а не «свой».
+      const match = uniqueColorForHex(palette, h);
+      if (match) return match;
+      const label = h.toUpperCase();
+      return { id: `custom:${h}`, key: h, colorId: null, hex: h, name: label,
+        nameRu: `Свой цвет ${label}`, nameEn: `Custom ${label}`, source: 'custom' };
+    };
+    const swatch = (c, zone) => {
+      const sel = c.id === state[zone].id;
+      return `<button type="button" role="radio" aria-checked="${sel}"
+        aria-label="${this._esc(c.name)}" title="${this._esc(c.name)}"
+        class="mpm-swatch-btn ${sel ? 'mpm-swatch-selected' : ''}"
+        style="background-color:${this._esc(normalizeHex(c.hex) || '#ffffff')}"
+        data-color-id="${this._esc(c.id)}"></button>`;
+    };
+    const renderZone = (zone) => {
+      const container = overlay.querySelector(`#mpm-palette-${zone}`);
+      const custom = state[zone].source === 'custom' ? state[zone] : null;
+      const extSelected = extendedPalette.some(c => c.id === state[zone].id);
+      const wasOpen = container.querySelector('details')?.open;
+      container.innerHTML = `
+        <div class="mpm-swatch-row">
+          ${categoryPalette.map(c => swatch(c, zone)).join('')}
+          ${custom ? swatch(custom, zone) : ''}
+          <button type="button" class="mpm-add-color" data-add-color
+            aria-label="Свой цвет: ${this._zoneLabel(zone)}" title="Свой цвет (HEX / RGB)">+</button>
+        </div>
+        ${extendedPalette.length ? `
+        <details class="mpm-more" ${wasOpen || extSelected ? 'open' : ''}>
+          <summary>Другие цвета каталога</summary>
+          <div class="mpm-swatch-row">${extendedPalette.map(c => swatch(c, zone)).join('')}</div>
+        </details>` : ''}`;
+    };
     zones.forEach(zone => {
       const container = overlay.querySelector(`#mpm-palette-${zone}`);
-      container.innerHTML = palette.map(c => `
-        <button type="button" role="radio"
-          aria-checked="${c.id === state[zone].id}"
-          aria-label="${this._esc(c.name)}"
-          title="${this._esc(c.name)}"
-          class="mpm-swatch-btn ${c.id === state[zone].id ? 'mpm-swatch-selected' : ''}"
-          style="background-color:${c.hex}"
-          data-color-id="${this._esc(c.id)}"></button>
-      `).join('');
+      renderZone(zone);
       container.addEventListener('click', (e) => {
+        const add = e.target.closest('[data-add-color]');
+        if (add) {
+          const previous = state[zone];
+          openColorPicker({
+            anchor: add,
+            title: `Свой цвет — ${this._zoneLabel(zone).toLowerCase()}`,
+            initialHex: previous.hex,
+            onPreview: (hex) => { state[zone] = customColor(hex); paint(); },
+            onApply: (hex) => { state[zone] = customColor(hex); renderZone(zone); paint(); },
+            onCancel: () => { state[zone] = previous; renderZone(zone); paint(); },
+          });
+          return;
+        }
         const btn = e.target.closest('.mpm-swatch-btn');
         if (!btn) return;
-        const color = palette.find(c => c.id === btn.getAttribute('data-color-id'));
+        const id = btn.getAttribute('data-color-id');
+        const color = palette.find(c => c.id === id) || (state[zone].id === id ? state[zone] : null);
         if (!color) return;
         state[zone] = color;
-        container.querySelectorAll('.mpm-swatch-btn').forEach(b => {
-          const sel = b === btn;
-          b.classList.toggle('mpm-swatch-selected', sel);
-          b.setAttribute('aria-checked', String(sel));
-        });
+        renderZone(zone);
         paint();
       });
     });
@@ -263,14 +310,16 @@ const MockupPreviewModal = {
    * `changed` = отличие от заводской конфигурации товара, а не факт клика.
    * Растровые данные не сохраняются.
    */
-  _buildCustomization({ product, mockupType, zones, baseline, state, baseId }) {
+  _buildCustomization({ product, mockupType, zones, baseline, state, baseId, catHexes }) {
     const snap = (zone) => {
       const c = state[zone];
       if (!c) return null;
       const base = baseline[zone] || baseId;
       return {
+        source: c.source === 'custom' ? 'custom'
+          : (catHexes && catHexes.has(normalizeHex(c.hex)) ? 'category' : 'catalog'),
         colorId: c.colorId || null,
-        hex: c.hex,
+        hex: normalizeHex(c.hex) || c.hex,
         nameRu: c.nameRu || c.name || '',
         nameEn: c.nameEn || '',
         changed: String(c.hex || '').toLowerCase() !== String(base || '').toLowerCase(),
@@ -284,14 +333,17 @@ const MockupPreviewModal = {
       ? { type: accentZone, ...snap(accentZone) }
       : null;
 
+    const { mainPaid, sidePaid } = computeSurcharge({ main, side }, baseId, catHexes || new Set());
+    if (main) main.paid = mainPaid;
+    if (side) side.paid = sidePaid;
     const customization = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       mockupType: mockupType || null,
       productArtikul: product.artikul || product.id || null,
       main,
       side,
       accent,
-      paidBoxCustomization: Boolean((main && main.changed) || (side && side.changed)),
+      paidBoxCustomization: mainPaid || sidePaid,
       surchargePct: 0,
     };
     customization.surchargePct = surchargePctFor(customization);
@@ -541,6 +593,7 @@ const MockupPreviewModal = {
   },
 
   close() {
+    closeColorPicker();
     if (this._keyHandler) { document.removeEventListener('keydown', this._keyHandler); this._keyHandler = null; }
     if (this._overlay) { this._overlay.remove(); this._overlay = null; }
     document.body.style.overflow = '';
