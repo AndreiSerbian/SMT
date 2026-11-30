@@ -520,13 +520,18 @@
 }
 
 .category-product-btn {
-  background: #2563eb;
+  background: #1d4ed8;
   color: white;
   box-shadow: none;
 }
 
 .category-product-btn:hover:not(.disabled) {
   background: #1d4ed8;
+  box-shadow: none;
+}
+
+.category-product-btn:active:not(.disabled) {
+  background: #60a5fa;
   box-shadow: none;
 }
 
